@@ -134,3 +134,17 @@ func TestCanonParentDoesNotDereferenceFinalComponent(t *testing.T) {
 	want(t, e.CanonParent(filepath.Join(dirLink, "missing")), filepath.Join(real, "missing"))
 	want(t, e.CanonParent("/"), "/")
 }
+
+func TestClaudeDirFollowsClaudeConfigDir(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	want(t, env.FromOS().Claude(), filepath.Join(home, ".claude"))
+	t.Setenv("CLAUDE_CONFIG_DIR", "/opt/claude-work")
+	want(t, env.FromOS().Claude(), "/opt/claude-work")
+	t.Setenv("CLAUDE_CONFIG_DIR", "~/.claude-work")
+	want(t, env.FromOS().Claude(), filepath.Join(home, ".claude-work"))
+	t.Setenv("CLAUDE_CONFIG_DIR", "relative/dir")
+	want(t, env.FromOS().Claude(), filepath.Join(home, ".claude"))
+	want(t, env.Env{Home: "/h"}.Claude(), "/h/.claude") // zero value
+}

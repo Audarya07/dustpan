@@ -1,8 +1,8 @@
 Your agents left 3.1 GB behind in 15 places.  2 contain secrets.
 
 ■ Secrets in leftovers (rotate these first)
-  .env ×3    values   ~/repo/.claude/worktrees/x/.env
-  AKIA…7Q2X  AWS key  ~/.claude/jobs/7f3a91c2/tmp/acct_prod.json
+  .env ×3    API keys  ~/repo/.claude/worktrees/x/.env
+  AKIA…7Q2X  AWS key   ~/.claude/jobs/7f3a91c2/tmp/acct_prod.json
   Deleting the file doesn't undo a leak. Rotate the key.
 
 ■ Dead agent data                      3.1 GB

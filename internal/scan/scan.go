@@ -34,13 +34,27 @@ type Context struct {
 	ProcErr error
 	Trash   trash.Trash
 	Secrets *secrets.Scanner
+	// Progress, if set, is told what the scan is doing: a stage name and,
+	// for stages that go item by item, done of total (both 0 otherwise).
+	Progress func(stage string, done, total int)
+}
+
+func (c Context) progress(stage string, done, total int) {
+	if c.Progress != nil {
+		c.Progress(stage, done, total)
+	}
 }
 
 // Result is the outcome of one scan. Hidden items are dropped.
 type Result struct {
 	GeneratedAt time.Time
 	Items       []item.Item
-	Incomplete  bool
+	// Incomplete is true when either reason below applies.
+	Incomplete bool
+	// StillReading: reading past session transcripts didn't finish (first run).
+	StillReading bool `json:",omitempty"`
+	// TimedOut: the scan ran out of time before checking everything.
+	TimedOut bool `json:",omitempty"`
 }
 
 // candidate is an item proposed by a collector, with the git state the safety
@@ -99,31 +113,82 @@ var collectors = []collector{
 	collectWorktreeCandidates, collectJobCandidates, collectScratchCandidates, collectTranscriptCandidates,
 }
 
-// Run collects, evaluates and enriches every item.
+// Run collects, evaluates and enriches every item. It works in three passes
+// so that a slow secret scan can never push items out of the report:
+// collect every candidate, run the safety rules on each, then scan for
+// secrets while time remains (cleanable items first). If ctx runs out,
+// unevaluated candidates are still listed, left alone, and items not scanned
+// are marked SecretsPartial; TimedOut and Incomplete are set.
 func Run(ctx context.Context, c Context) (Result, error) {
 	res := Result{GeneratedAt: c.Env.Now()}
 	st := &runState{}
 	var cands []candidate
+	c.progress("Looking for leftovers", 0, 0)
 	for _, col := range collectors {
 		if ctx.Err() != nil {
-			res.Incomplete = true
+			res.TimedOut = true
 			break
 		}
 		cands = append(cands, col(ctx, c, st)...)
 	}
 	alive := SessionAliveFunc(c)
-	for _, cand := range cands {
+	type pending struct {
+		it   item.Item
+		head string
+	}
+	var ps []pending
+	for i, cand := range cands {
+		c.progress("Checking items", i+1, len(cands))
+		var it item.Item
 		if ctx.Err() != nil {
-			res.Incomplete = true
-			break
+			it = unchecked(c, st, cand)
+			res.TimedOut = true
+		} else {
+			it = evaluate(c, st, alive, cand)
 		}
-		it, partialErr := finish(ctx, c, st, alive, cand)
-		if partialErr {
-			res.Incomplete = true
+		if it.Decision.Class == item.Hidden {
+			continue
 		}
-		if it.Decision.Class != item.Hidden {
-			res.Items = append(res.Items, it)
+		head := ""
+		if cand.git != nil {
+			head = cand.git.HeadSHA
 		}
+		ps = append(ps, pending{it, head})
+	}
+
+	var order []int
+	for _, rank := range []func(item.Decision) bool{
+		func(d item.Decision) bool { return d.Class == item.Offer && !d.DetailsOnly },
+		func(d item.Decision) bool { return !(d.Class == item.Offer && !d.DetailsOnly) && !d.DetailsOnly },
+		func(d item.Decision) bool { return d.DetailsOnly },
+	} {
+		for i := range ps {
+			if rank(ps[i].it.Decision) {
+				order = append(order, i)
+			}
+		}
+	}
+	for n, i := range order {
+		it := &ps[i].it
+		if it.Unregister || c.Secrets == nil || it.Unchecked {
+			continue
+		}
+		c.progress("Checking for secrets", n+1, len(order))
+		if ctx.Err() != nil {
+			it.SecretsPartial = true
+			res.TimedOut = true
+			continue
+		}
+		if !scanSecrets(ctx, c, it) && ctx.Err() != nil {
+			res.TimedOut = true
+		}
+	}
+	for _, p := range ps {
+		p.it.Fingerprint = item.Fingerprint(p.it.Size, p.it.Newest, p.head)
+		res.Items = append(res.Items, p.it)
+	}
+	if res.TimedOut {
+		res.Incomplete = true
 	}
 	sort.SliceStable(res.Items, func(i, j int) bool {
 		a, b := res.Items[i], res.Items[j]
@@ -135,9 +200,38 @@ func Run(ctx context.Context, c Context) (Result, error) {
 	return res, nil
 }
 
-// finish canonicalizes, measures, evaluates and (unless hidden) secret-scans
-// one candidate. The bool reports a secret scan that failed.
-func finish(ctx context.Context, c Context, st *runState, alive func(string) (bool, time.Time), cand candidate) (item.Item, bool) {
+// scanSecrets fills in it.Secrets. It returns false when the scan failed
+// (it.SecretsPartial is then set).
+func scanSecrets(ctx context.Context, c Context, it *item.Item) bool {
+	var skip func(string, fs.DirEntry) bool
+	if it.Category == item.Worktree {
+		skip = worktreeSkip(ctx, it.Path)
+	}
+	found, partial, err := c.Secrets.Scan(ctx, it.Path, skip)
+	it.Secrets, it.SecretsPartial = found, partial
+	if err != nil {
+		it.SecretsPartial = true
+		return false
+	}
+	return true
+}
+
+// finish fully checks one candidate: safety rules, secrets and fingerprint.
+func finish(ctx context.Context, c Context, st *runState, alive func(string) (bool, time.Time), cand candidate) item.Item {
+	it := evaluate(c, st, alive, cand)
+	if it.Decision.Class != item.Hidden && !it.Unregister && c.Secrets != nil {
+		scanSecrets(ctx, c, &it)
+	}
+	head := ""
+	if cand.git != nil {
+		head = cand.git.HeadSHA
+	}
+	it.Fingerprint = item.Fingerprint(it.Size, it.Newest, head)
+	return it
+}
+
+// canonItem canonicalizes a candidate's paths and sets its ID.
+func canonItem(c Context, cand candidate) item.Item {
 	it := cand.it
 	if it.Category == item.Worktree && !cand.isLink {
 		it.Path = c.Env.Canon(it.Path)
@@ -150,6 +244,22 @@ func finish(ctx context.Context, c Context, st *runState, alive func(string) (bo
 		it.Repo = c.Env.Canon(it.Repo)
 	}
 	it.ID = item.MakeID(it.Category, it.Path)
+	return it
+}
+
+// unchecked lists a candidate the scan ran out of time for: no disk, git or
+// process checks, so it is never offered.
+func unchecked(c Context, st *runState, cand candidate) item.Item {
+	it := canonItem(c, cand)
+	it.Unchecked = true
+	it.Decision = safety.Unchecked(it, c.Env, st.checkoutsFor(it.Category), c.Config.ExtraNeverTouch,
+		"not checked: the scan ran out of time")
+	return it
+}
+
+// evaluate measures a candidate and runs the safety rules on it.
+func evaluate(c Context, st *runState, alive func(string) (bool, time.Time), cand candidate) item.Item {
+	it := canonItem(c, cand)
 	if !it.Unregister {
 		it.Size, it.Newest = Measure(it.Path)
 	}
@@ -168,25 +278,7 @@ func finish(ctx context.Context, c Context, st *runState, alive func(string) (bo
 	if cand.keep != "" && it.Decision.Class != item.Hidden {
 		it.Decision = item.Decision{Class: item.LeftAlone, Reasons: []string{cand.keep}}
 	}
-	failed := false
-	if it.Decision.Class != item.Hidden && !it.Unregister && c.Secrets != nil {
-		var skip func(string, fs.DirEntry) bool
-		if it.Category == item.Worktree {
-			skip = worktreeSkip(ctx, it.Path)
-		}
-		found, partial, err := c.Secrets.Scan(ctx, it.Path, skip)
-		it.Secrets, it.SecretsPartial = found, partial
-		if err != nil {
-			failed = true
-			it.SecretsPartial = true
-		}
-	}
-	head := ""
-	if cand.git != nil {
-		head = cand.git.HeadSHA
-	}
-	it.Fingerprint = item.Fingerprint(it.Size, it.Newest, head)
-	return it, failed
+	return it
 }
 
 // worktreeSkip skips git-tracked files (and .git) so only untracked and
@@ -276,7 +368,7 @@ func Recheck(ctx context.Context, c Context, it item.Item) (item.Item, error) {
 	if err != nil {
 		return item.Item{}, err
 	}
-	fresh, _ := finish(ctx, c, st, SessionAliveFunc(c), cand)
+	fresh := finish(ctx, c, st, SessionAliveFunc(c), cand)
 	return fresh, nil
 }
 
@@ -352,7 +444,7 @@ func workingJobs(c Context) map[string]time.Time {
 	}
 	window := time.Duration(days) * 24 * time.Hour
 	out := map[string]time.Time{}
-	files, _ := filepath.Glob(filepath.Join(c.Env.Home, ".claude", "jobs", "*", "state.json"))
+	files, _ := filepath.Glob(filepath.Join(c.Env.Claude(), "jobs", "*", "state.json"))
 	for _, f := range files {
 		data, err := os.ReadFile(f)
 		if err != nil {
@@ -395,14 +487,14 @@ func parseTime(raw json.RawMessage) (time.Time, bool) {
 }
 
 // transcriptTime returns the transcript's modification time, looking at the
-// recorded path first and then ~/.claude/projects/*/<id>.jsonl.
+// recorded path first and then <claude dir>/projects/*/<id>.jsonl.
 func transcriptTime(c Context, s receipts.Session, id string) (time.Time, bool) {
 	paths := []string{}
 	if s.TranscriptPath != "" {
 		paths = append(paths, s.TranscriptPath)
 	}
 	if id != "" && !strings.ContainsAny(id, "/*?[\\") {
-		m, _ := filepath.Glob(filepath.Join(c.Env.Home, ".claude", "projects", "*", id+".jsonl"))
+		m, _ := filepath.Glob(filepath.Join(c.Env.Claude(), "projects", "*", id+".jsonl"))
 		paths = append(paths, m...)
 	}
 	var newest time.Time

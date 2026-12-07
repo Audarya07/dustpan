@@ -96,6 +96,17 @@ func NeverTouch(path string, e env.Env, mainCheckouts, extra []string) (bool, st
 				return true, "an agent project folder (holds memory)"
 			}
 		}
+		// Claude's config folder when CLAUDE_CONFIG_DIR moves it out of home.
+		for _, cd := range variants(e, e.Claude()) {
+			for _, c := range []string{"", "jobs", "projects"} {
+				if receipts.Within(filepath.Join(cd, c), p) {
+					return true, "an agent data folder"
+				}
+			}
+			if filepath.Dir(p) == filepath.Join(cd, "projects") {
+				return true, "an agent project folder (holds memory)"
+			}
+		}
 		// Tmp roots (and anything above them).
 		for _, t := range e.TmpDirs {
 			for _, tv := range variants(e, t) {
@@ -141,7 +152,7 @@ func NeverTouch(path string, e env.Env, mainCheckouts, extra []string) (bool, st
 			}
 		}
 		for _, x := range extra {
-			for _, xv := range variants(e, x) {
+			for _, xv := range variants(e, expandHome(e.Home, x)) {
 				if receipts.Within(p, xv) || receipts.Within(xv, p) {
 					return true, "on your never-touch list"
 				}
@@ -152,6 +163,17 @@ func NeverTouch(path string, e env.Env, mainCheckouts, extra []string) (bool, st
 		}
 	}
 	return false, ""
+}
+
+// expandHome resolves a leading "~" in a config path against home.
+func expandHome(home, p string) string {
+	switch {
+	case p == "~":
+		return home
+	case strings.HasPrefix(p, "~/"):
+		return filepath.Join(home, p[2:])
+	}
+	return p
 }
 
 func configFile(p string, e env.Env) string {
@@ -189,24 +211,44 @@ func keep(reasons ...string) item.Decision {
 	return item.Decision{Class: item.LeftAlone, Reasons: reasons}
 }
 
-// Evaluate runs the safety rules in order; the first failing rule wins.
-func Evaluate(in Inputs) item.Decision {
-	it := in.Item
-	if ok, why := NeverTouch(it.Path, in.Env, in.MainCheckouts, in.ExtraNeverTouch); ok {
-		return item.Decision{Class: item.Hidden, Reasons: []string{why}}
+// precheck runs the rules that need no disk, process or git access:
+// never-touch, item type and evidence. done is false when the item passed
+// them and the remaining rules decide.
+func precheck(it item.Item, e env.Env, mainCheckouts, extra []string) (d item.Decision, done bool) {
+	if ok, why := NeverTouch(it.Path, e, mainCheckouts, extra); ok {
+		return item.Decision{Class: item.Hidden, Reasons: []string{why}}, true
 	}
 	switch it.Category {
 	case item.Worktree, item.Job, item.Scratch, item.Transcript:
 	default:
-		return keep("unknown item type")
+		return keep("unknown item type"), true
 	}
 	ev := it.Evidence
 	if !ev.Strong && len(ev.Weak) == 0 {
-		return item.Decision{Class: item.Hidden, Reasons: []string{"no evidence an agent made this"}}
+		return item.Decision{Class: item.Hidden, Reasons: []string{"no evidence an agent made this"}}, true
 	}
 	if !ev.Strong || !trustedSources[ev.Source] {
 		return item.Decision{Class: item.LeftAlone, DetailsOnly: true,
-			Reasons: []string{"only weak evidence an agent made this"}}
+			Reasons: []string{"only weak evidence an agent made this"}}, true
+	}
+	return item.Decision{}, false
+}
+
+// Unchecked decides an item the scan ran out of time to check: the cheap
+// rules still apply (so hidden items stay hidden), and anything that passes
+// them is left alone with reason.
+func Unchecked(it item.Item, e env.Env, mainCheckouts, extra []string, reason string) item.Decision {
+	if d, done := precheck(it, e, mainCheckouts, extra); done {
+		return d
+	}
+	return keep(reason)
+}
+
+// Evaluate runs the safety rules in order; the first failing rule wins.
+func Evaluate(in Inputs) item.Decision {
+	it := in.Item
+	if d, done := precheck(it, in.Env, in.MainCheckouts, in.ExtraNeverTouch); done {
+		return d
 	}
 	if it.Category != item.Worktree {
 		if in.GitCheckout == nil {
@@ -226,6 +268,7 @@ func Evaluate(in Inputs) item.Decision {
 	if used, why := in.Proc.InUse(it.Path); used {
 		return keep(why)
 	}
+	ev := it.Evidence
 	var ids []string
 	if ev.SessionID != "" {
 		ids = append(ids, ev.SessionID)

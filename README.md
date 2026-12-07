@@ -19,8 +19,8 @@ Here's what a report looks like:
 Your agents left 3.1 GB behind in 14 places.  2 contain secrets.
 
 ■ Secrets in leftovers (rotate these first)
-  AKIA…7Q2X  AWS key  ~/.claude/jobs/7f3a91c2/tmp/acct_prod.json
-  .env ×3    values   ~/repo/.claude/worktrees/x/.env
+  AKIA…7Q2X  AWS key   ~/.claude/jobs/7f3a91c2/tmp/acct_prod.json
+  .env ×3    API keys  ~/repo/.claude/worktrees/x/.env
   Deleting the file doesn't undo a leak. Rotate the key.
 
 ■ Dead agent data                      3.1 GB
@@ -53,7 +53,7 @@ source ~/.zshrc
 dustpan version
 ```
 
-Run a report. It only reads, and usually takes a few seconds. The very first run can take up to a minute, because it reads through your existing Claude Code transcripts once.
+Run a report. It only reads, and usually takes a few seconds. The very first run can take about a minute, because it reads through your existing Claude Code transcripts once. It shows what it's doing while it works.
 
 ```sh
 dustpan report
@@ -93,7 +93,9 @@ The hooks call the `dustpan` binary, so Claude Code has to be able to find it on
 | Scratch files | `/tmp` and `$TMPDIR` | an agent created it and that session has ended |
 | Old transcripts | `~/.claude/projects`, `~/.codex/sessions` | it's past the agent's retention period (30 days unless you changed Claude's `cleanupPeriodDays`) |
 
-Everything it finds is also checked for secrets using the [gitleaks](https://github.com/gitleaks/gitleaks) rules.
+Everything it finds is also checked for secrets using the [gitleaks](https://github.com/gitleaks/gitleaks) rules. Dependency folders like `node_modules` and `.venv` are skipped, since they're full of third-party code that only produces false alarms.
+
+To find worktrees, dustpan has to know about the repo first. It learns your repos from the folders your Claude Code sessions ran in, plus the Codex and Cursor worktree folders. If a repo's sessions are older than Claude's retention period, dustpan won't know about it; add the folder where you keep your code to `roots` (see [Settings](#settings)).
 
 For now only Claude Code sessions get receipts, so only those show which session left something behind. Codex and Cursor worktrees and old Codex transcripts are still found and cleaned under the same rules. Cursor transcripts aren't scanned yet.
 
@@ -131,6 +133,24 @@ The hooks give up after 450 ms and always exit cleanly, so they can't hold up or
 | `dustpan clean` | Goes through cleanable items one at a time and asks before each. |
 | `dustpan stats` | Your own numbers: space recovered, secrets found, how often you chose to keep things. `--share` prints a version with no paths or names that you can paste anywhere. |
 | `/dustpan:leftovers` | Plugin command. Shows the report inside Claude Code and explains the items. Never deletes. |
+
+## Settings
+
+Everything works without a config file. If you want to change something, create `~/.config/dustpan/config.toml` (or `$XDG_CONFIG_HOME/dustpan/config.toml`):
+
+```toml
+# Folders to look for repos in, up to 3 levels deep. Useful when dustpan
+# isn't finding worktrees in a repo you haven't used Claude Code in lately.
+roots = ["~/code", "~/work"]
+
+# A job counts as stale after this many idle days (default 14).
+stale_job_days = 14
+
+# Paths dustpan must never offer to clean, on top of the built-in ones.
+extra_never_touch = ["~/code/important-scratch"]
+```
+
+If you set `CLAUDE_CONFIG_DIR` to keep Claude Code's data somewhere other than `~/.claude`, run dustpan with the same value so it reads the right sessions.
 
 ## Privacy
 

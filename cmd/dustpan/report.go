@@ -25,9 +25,11 @@ import (
 	"github.com/Audarya07/dustpan/internal/transcripts"
 )
 
+// The two budgets together keep a first run to about a minute; later runs
+// take seconds because reading sessions resumes where it stopped.
 const (
-	reconstructBudget = 40 * time.Second
-	scanBudget        = 55 * time.Second // from the start of the command
+	reconstructBudget = 25 * time.Second
+	scanBudget        = 35 * time.Second // from the start of the scan
 )
 
 // useColor reports whether stdout is a terminal and NO_COLOR is unset.
@@ -58,11 +60,14 @@ func startDetachedReconstruct() {
 }
 
 // collect runs the shared report/refresh pipeline: reconstruct (bounded),
-// scan, cache and stats. It returns the result and how long it took.
-func collect(e env.Env, shown bool) (scan.Result, error) {
+// scan, cache and stats. progress, if non-nil, is told what it is doing.
+func collect(e env.Env, shown bool, progress func(stage string, done, total int)) (scan.Result, error) {
 	started := time.Now()
 	if err := e.EnsureStateDir(); err != nil {
 		return scan.Result{}, err
+	}
+	if progress != nil {
+		progress("Reading past sessions", 0, 0)
 	}
 	rctx, cancel := context.WithTimeout(context.Background(), reconstructBudget)
 	done, rerr := transcripts.Reconstruct(rctx, e, receipts.Open(e.StateDir))
@@ -74,18 +79,19 @@ func collect(e env.Env, shown bool) (scan.Result, error) {
 		done = false // a failed reconstruction only makes the report less complete
 	}
 
-	sctx, cancel := context.WithDeadline(context.Background(), started.Add(scanBudget))
+	sctx, cancel := context.WithTimeout(context.Background(), scanBudget)
 	defer cancel()
 	c, err := scan.NewContext(sctx, e)
 	if err != nil {
 		return scan.Result{}, err
 	}
+	c.Progress = progress
 	res, err := scan.Run(sctx, c)
 	if err != nil {
 		return scan.Result{}, err
 	}
 	if !done {
-		res.Incomplete = true
+		res.StillReading, res.Incomplete = true, true
 	}
 	if err := report.SaveCache(e.StateDir, res); err != nil {
 		return res, fmt.Errorf("save cache: %w", err)
@@ -161,7 +167,9 @@ func runReport(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "%s: report: %v\n", env.AppName, err)
 		return 2
 	}
-	res, err := collect(e, true)
+	prog := newProgress(stderr)
+	res, err := collect(e, true, prog.update)
+	prog.clear()
 	if err != nil && res.GeneratedAt.IsZero() {
 		fmt.Fprintf(stderr, "%s: report: %v\n", env.AppName, err)
 		return 1
@@ -198,7 +206,7 @@ func runRefresh(stderr io.Writer) int {
 	}
 	defer release()
 	hook.PruneSnapshots(e.StateDir, 7*24*time.Hour, time.Now())
-	if _, err := collect(e, false); err != nil {
+	if _, err := collect(e, false, nil); err != nil {
 		fmt.Fprintf(stderr, "%s: refresh: %v\n", env.AppName, err)
 		return 1
 	}

@@ -25,9 +25,9 @@ func CollectTranscripts(ctx context.Context, c Context) []item.Item {
 	return itemsOf(collectTranscriptCandidates(ctx, c, &runState{}))
 }
 
-// claudeRetentionDays reads cleanupPeriodDays from ~/.claude/settings.json.
-func claudeRetentionDays(home string) int {
-	data, err := os.ReadFile(filepath.Join(home, ".claude", "settings.json"))
+// claudeRetentionDays reads cleanupPeriodDays from Claude's settings.json.
+func claudeRetentionDays(claudeDir string) int {
+	data, err := os.ReadFile(filepath.Join(claudeDir, "settings.json"))
 	if err != nil {
 		return defaultClaudeRetentionDays
 	}
@@ -44,7 +44,7 @@ func collectTranscriptCandidates(ctx context.Context, c Context, _ *runState) []
 	e := c.Env
 	now := e.Now()
 	var out []candidate
-	canonProjects := e.Canon(filepath.Join(e.Home, ".claude", "projects"))
+	canonProjects := e.Canon(filepath.Join(e.Claude(), "projects"))
 	canonSessions := e.Canon(filepath.Join(e.Home, ".codex", "sessions"))
 	add := func(path, agent, session, root string, days int) {
 		fi, err := os.Lstat(path)
@@ -65,8 +65,8 @@ func collectTranscriptCandidates(ctx context.Context, c Context, _ *runState) []
 			DeadReason: fmt.Sprintf("older than %dd", int(age/(24*time.Hour))),
 		}})
 	}
-	days := claudeRetentionDays(e.Home)
-	projects := filepath.Join(e.Home, ".claude", "projects")
+	days := claudeRetentionDays(e.Claude())
+	projects := filepath.Join(e.Claude(), "projects")
 	dirs, _ := os.ReadDir(projects)
 	for _, d := range dirs {
 		// Real project folders only: a symlinked one could point anywhere.

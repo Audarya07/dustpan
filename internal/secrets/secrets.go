@@ -49,8 +49,19 @@ func New() (*Scanner, error) {
 
 var errFileCap = errors.New("file cap reached")
 
+// dependencyDirs are package-manager and tool-cache folders. Their contents
+// are third-party code (example keys, test fixtures) that gitleaks flags as
+// false positives, and there are often thousands of files, so the scan never
+// goes into them.
+var dependencyDirs = map[string]bool{
+	"node_modules": true, "bower_components": true, ".pnpm-store": true,
+	".venv": true, "venv": true, "__pycache__": true, ".tox": true,
+	".gradle": true, ".cache": true,
+}
+
 // Scan walks root and reports findings. It never follows symlinks (a symlink
-// root and symlinked files are skipped unread), skips .git, files over
+// root and symlinked files are skipped unread), skips .git and dependency
+// folders such as node_modules (see dependencyDirs), files over
 // MaxFileBytes and files that look binary. A regular-file root is scanned
 // itself; its findings have an empty Path. partial is true when the MaxFiles
 // cap stopped the scan or when the root or any entry could not be read, so a
@@ -89,7 +100,7 @@ func (s *Scanner) Scan(ctx context.Context, root string, skip func(rel string, d
 			return nil
 		}
 		if d.IsDir() {
-			if d.Name() == ".git" || (skip != nil && skip(rel, d)) {
+			if d.Name() == ".git" || dependencyDirs[d.Name()] || (skip != nil && skip(rel, d)) {
 				return fs.SkipDir
 			}
 			return nil

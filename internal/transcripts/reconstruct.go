@@ -345,9 +345,9 @@ type tfile struct {
 	ino   uint64
 }
 
-func listTranscripts(home string) []tfile {
+func listTranscripts(claudeDir string) []tfile {
 	var list []tfile
-	root := filepath.Join(home, ".claude", "projects")
+	root := filepath.Join(claudeDir, "projects")
 	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || filepath.Ext(p) != ".jsonl" {
 			return nil
@@ -387,7 +387,7 @@ func Reconstruct(ctx context.Context, e env.Env, st *receipts.Store) (bool, erro
 	defer unix.Flock(int(lf.Fd()), unix.LOCK_UN)
 
 	prog := loadProgress(e.StateDir)
-	for _, tf := range listTranscripts(e.Home) {
+	for _, tf := range listTranscripts(e.Claude()) {
 		if ctx.Err() != nil {
 			return false, nil
 		}

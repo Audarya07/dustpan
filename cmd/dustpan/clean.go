@@ -92,6 +92,9 @@ func runClean(args []string, stdout, stderr io.Writer) int {
 			if err != nil {
 				return scan.Result{}, err
 			}
+			prog := newProgress(stderr)
+			c.Progress = prog.update
+			defer prog.clear()
 			return scan.Run(sctx, c)
 		},
 		// A fresh context per re-check: the process snapshot must be current.
