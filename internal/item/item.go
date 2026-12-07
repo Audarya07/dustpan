@@ -63,7 +63,9 @@ type Item struct {
 	Decision       Decision
 	Secrets        []secrets.Finding
 	SecretsPartial bool
-	Fingerprint    string
+	// Unchecked: the scan ran out of time before running the safety checks.
+	Unchecked   bool `json:",omitempty"`
+	Fingerprint string
 }
 
 // MakeID returns the first 8 hex chars of sha256(category + NUL + path).

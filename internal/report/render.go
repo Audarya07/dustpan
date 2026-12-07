@@ -21,9 +21,10 @@ import (
 var HomeDir = func() string { h, _ := os.UserHomeDir(); return h }()
 
 const (
-	headlineIncomplete = "Still reading past sessions, so this report may be incomplete."
-	rotateNote         = "Deleting the file doesn't undo a leak. Rotate the key."
-	maxSecretLines     = 10
+	headlineStillReading = "Still reading your past sessions (first run), so this report may be incomplete. Run it again in a minute."
+	headlineTimedOut     = "Ran out of time before checking everything, so this report may be incomplete. Run it again, or see report --details."
+	rotateNote           = "Deleting the file doesn't undo a leak. Rotate the key."
+	maxSecretLines       = 10
 )
 
 // HumanSize formats decimal units like Finder: 0 B, 96 KB, 318 MB, 3.1 GB.
@@ -89,6 +90,24 @@ func SecretLabel(rule string) string {
 	return rule
 }
 
+// labelMany names several findings in one file: the shared label made
+// plural ("API keys"), or "secrets" when they differ.
+func labelMany(fs []secrets.Finding) string {
+	label := SecretLabel(fs[0].RuleID)
+	for _, f := range fs[1:] {
+		if SecretLabel(f.RuleID) != label {
+			return "secrets"
+		}
+	}
+	switch {
+	case label == "JWT":
+		return "JWTs"
+	case strings.HasSuffix(label, "key"), strings.HasSuffix(label, "token"), label == "secret":
+		return label + "s"
+	}
+	return label
+}
+
 func plural(n int, one, many string) string {
 	if n == 1 {
 		return fmt.Sprintf("%d %s", n, one)
@@ -108,6 +127,16 @@ func padLeft(s string, w int) string {
 		return strings.Repeat(" ", w-n) + s
 	}
 	return s
+}
+
+// writeIncomplete says why a report may be missing things, if it may.
+func writeIncomplete(w io.Writer, r scan.Result) {
+	switch {
+	case r.StillReading:
+		fmt.Fprintln(w, headlineStillReading)
+	case r.TimedOut, r.Incomplete:
+		fmt.Fprintln(w, headlineTimedOut)
+	}
 }
 
 // secretLine is one rendered line of the secrets section.
@@ -131,7 +160,7 @@ func secretLines(items []item.Item) []secretLine {
 			if len(fs) == 1 {
 				out = append(out, secretLine{fs[0].Masked, SecretLabel(fs[0].RuleID), full})
 			} else {
-				out = append(out, secretLine{fmt.Sprintf("%s ×%d", filepath.Base(file), len(fs)), "values", full})
+				out = append(out, secretLine{fmt.Sprintf("%s ×%d", filepath.Base(file), len(fs)), labelMany(fs), full})
 			}
 		}
 	}
@@ -207,9 +236,7 @@ func RenderCompact(w io.Writer, r scan.Result, color bool) {
 		fmt.Fprintf(w, "  %s.", plural(len(secret), "contains secrets", "contain secrets"))
 	}
 	fmt.Fprintln(w)
-	if r.Incomplete {
-		fmt.Fprintln(w, headlineIncomplete)
-	}
+	writeIncomplete(w, r)
 
 	if len(secret) > 0 {
 		fmt.Fprintf(w, "\n%s Secrets in leftovers (rotate these first)\n", p.red("■"))
@@ -383,9 +410,7 @@ func RenderDetails(w io.Writer, r scan.Result, color bool) {
 		return
 	}
 	fmt.Fprintf(w, "%s\n", plural(len(r.Items), "item", "items"))
-	if r.Incomplete {
-		fmt.Fprintln(w, headlineIncomplete)
-	}
+	writeIncomplete(w, r)
 	for _, it := range r.Items {
 		fmt.Fprintf(w, "\n%s  %s  %s  %s\n", p.cyan(it.ID), it.Category, HumanSize(it.Size), age(r.GeneratedAt, it.Newest)+" old")
 		fmt.Fprintf(w, "  path:     %s\n", Tilde(it.Path))
@@ -413,7 +438,10 @@ func RenderDetails(w io.Writer, r scan.Result, color bool) {
 		for _, f := range it.Secrets {
 			fmt.Fprintf(w, "  %s %s  %s  %s:%d\n", p.red("secret:"), f.Masked, SecretLabel(f.RuleID), SecretPath(it, f), f.Line)
 		}
-		if it.SecretsPartial {
+		switch {
+		case it.Unchecked:
+			fmt.Fprintln(w, "  not checked for secrets yet")
+		case it.SecretsPartial:
 			fmt.Fprintln(w, "  partially scanned, more secrets may exist")
 		}
 		if it.Category == item.Transcript {

@@ -299,3 +299,29 @@ func TestStrongNeedsTrustedSource(t *testing.T) {
 		}
 	}
 }
+
+func TestNeverTouchRelocatedClaudeDir(t *testing.T) {
+	e := env.Env{Home: "/Users/u", ClaudeDir: "/Volumes/work/claude", TmpDirs: []string{"/private/tmp"}, Now: now}
+	for _, p := range []string{
+		"/Volumes/work/claude", "/Volumes/work", "/Volumes/work/claude/jobs",
+		"/Volumes/work/claude/projects", "/Volumes/work/claude/projects/-Users-u-repo",
+	} {
+		if ok, _ := safety.NeverTouch(p, e, nil, nil); !ok {
+			t.Errorf("%s must be never-touch", p)
+		}
+	}
+	for _, p := range []string{
+		"/Volumes/work/claude/jobs/abc", "/Volumes/work/claude/projects/-Users-u-repo/s.jsonl",
+	} {
+		if ok, why := safety.NeverTouch(p, e, nil, nil); ok {
+			t.Errorf("%s should be judged by other rules, got never-touch: %s", p, why)
+		}
+	}
+}
+
+func TestNeverTouchExtraExpandsTilde(t *testing.T) {
+	e := env.Env{Home: "/Users/u", TmpDirs: []string{"/private/tmp"}, Now: now}
+	if ok, _ := safety.NeverTouch("/Users/u/code/keep/x", e, nil, []string{"~/code/keep"}); !ok {
+		t.Fatal("~/code/keep in extra_never_touch must protect /Users/u/code/keep/x")
+	}
+}

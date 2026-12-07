@@ -29,7 +29,7 @@ func itemsOf(cands []candidate) []item.Item {
 // stale or empty. The running job's own folder is never proposed.
 func collectJobCandidates(ctx context.Context, c Context, _ *runState) []candidate {
 	e := c.Env
-	jobsDir := filepath.Join(e.Home, ".claude", "jobs")
+	jobsDir := filepath.Join(e.Claude(), "jobs")
 	entries, err := os.ReadDir(jobsDir)
 	if err != nil {
 		return nil

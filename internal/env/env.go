@@ -42,6 +42,9 @@ type Env struct {
 	ConfigDir string
 	TmpDirs   []string
 	JobDir    string
+	// ClaudeDir is Claude Code's config folder: $CLAUDE_CONFIG_DIR when set,
+	// otherwise ~/.claude. Read it with Claude(), which handles the zero value.
+	ClaudeDir string
 	UID       int
 	Now       func() time.Time
 }
@@ -54,6 +57,7 @@ func FromOS() Env {
 		StateDir:  xdgDir("XDG_STATE_HOME", filepath.Join(home, ".local", "state")),
 		ConfigDir: xdgDir("XDG_CONFIG_HOME", filepath.Join(home, ".config")),
 		JobDir:    os.Getenv("CLAUDE_JOB_DIR"),
+		ClaudeDir: claudeDir(home, os.Getenv("CLAUDE_CONFIG_DIR")),
 		UID:       os.Getuid(),
 		Now:       time.Now,
 	}
@@ -73,6 +77,30 @@ func FromOS() Env {
 		}
 	}
 	return e
+}
+
+// claudeDir returns Claude Code's config folder for the given
+// CLAUDE_CONFIG_DIR value: a leading "~" is expanded and a relative or empty
+// value falls back to ~/.claude.
+func claudeDir(home, v string) string {
+	switch {
+	case v == "~":
+		v = home
+	case len(v) > 1 && v[:2] == "~/":
+		v = filepath.Join(home, v[2:])
+	}
+	if v == "" || !filepath.IsAbs(v) {
+		return filepath.Join(home, ".claude")
+	}
+	return filepath.Clean(v)
+}
+
+// Claude returns Claude Code's config folder (see ClaudeDir).
+func (e Env) Claude() string {
+	if e.ClaudeDir != "" {
+		return e.ClaudeDir
+	}
+	return filepath.Join(e.Home, ".claude")
 }
 
 func xdgDir(key, fallback string) string {

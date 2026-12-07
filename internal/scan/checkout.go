@@ -42,10 +42,10 @@ func containerOf(c Context, cat item.Category, path string) (string, bool) {
 			roots = append(roots, e.Canon(d))
 		}
 	case item.Job:
-		roots = []string{e.Canon(filepath.Join(e.Home, ".claude", "jobs"))}
+		roots = []string{e.Canon(filepath.Join(e.Claude(), "jobs"))}
 	case item.Transcript:
 		roots = []string{
-			e.Canon(filepath.Join(e.Home, ".claude", "projects")),
+			e.Canon(filepath.Join(e.Claude(), "projects")),
 			e.Canon(filepath.Join(e.Home, ".codex", "sessions")),
 		}
 	}

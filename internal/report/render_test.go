@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -119,13 +120,39 @@ func TestCompactColorOnlyWhenAsked(t *testing.T) {
 }
 
 func TestIncompleteLine(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		reading, time bool
+		want          string
+	}{
+		{"still reading", true, false, "Still reading your past sessions (first run), so this report may be incomplete. Run it again in a minute."},
+		{"both", true, true, "Still reading your past sessions (first run), so this report may be incomplete. Run it again in a minute."},
+		{"timed out", false, true, "Ran out of time before checking everything, so this report may be incomplete. Run it again, or see report --details."},
+	} {
+		r := specExample()
+		r.Incomplete, r.StillReading, r.TimedOut = true, tc.reading, tc.time
+		var buf bytes.Buffer
+		report.RenderCompact(&buf, r, false)
+		lines := strings.Split(buf.String(), "\n")
+		if lines[1] != tc.want {
+			t.Errorf("%s: line 2: %q", tc.name, lines[1])
+		}
+	}
+}
+
+func TestSecretLinesNameSeveralFindings(t *testing.T) {
 	r := specExample()
-	r.Incomplete = true
+	r.Items[0].Secrets = []secrets.Finding{
+		{Path: "a.js", Line: 1, RuleID: "generic-api-key", Masked: "x"},
+		{Path: "a.js", Line: 2, RuleID: "aws-access-token", Masked: "y"},
+	}
 	var buf bytes.Buffer
 	report.RenderCompact(&buf, r, false)
-	lines := strings.Split(buf.String(), "\n")
-	if lines[1] != "Still reading past sessions, so this report may be incomplete." {
-		t.Errorf("line 2: %q", lines[1])
+	if !regexp.MustCompile(`a\.js ×2 +secrets `).MatchString(buf.String()) {
+		t.Errorf("mixed rules should read 'secrets':\n%s", buf.String())
+	}
+	if strings.Contains(buf.String(), " values ") {
+		t.Errorf("'values' label is gone:\n%s", buf.String())
 	}
 }
 
