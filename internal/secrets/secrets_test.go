@@ -193,3 +193,33 @@ func TestScanUnreadableIsPartial(t *testing.T) {
 		t.Error("missing root: want partial (couldn't look)")
 	}
 }
+
+func TestScanSkipsDependencyFolders(t *testing.T) {
+	dir := t.TempDir()
+	for _, d := range []string{"node_modules/axios/dist", ".venv/lib", "app/node_modules/x"} {
+		if err := os.MkdirAll(filepath.Join(dir, d), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		write(t, filepath.Join(dir, d), "creds.json", `{"aws_access_key_id":"`+fakeAWS+`"}`)
+	}
+	write(t, dir, ".env", "AWS_ACCESS_KEY_ID="+fakeAWS+"\n")
+	fs, partial, err := newScanner(t).Scan(context.Background(), dir, nil)
+	if err != nil || partial {
+		t.Fatalf("err=%v partial=%v", err, partial)
+	}
+	if len(fs) != 1 || fs[0].Path != ".env" {
+		t.Fatalf("want only the .env finding, got %+v", fs)
+	}
+}
+
+func TestScanRootInsideDependencyFolderIsStillScanned(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "node_modules")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, dir, "creds.json", `{"aws_access_key_id":"`+fakeAWS+`"}`)
+	fs, _, err := newScanner(t).Scan(context.Background(), dir, nil)
+	if err != nil || len(fs) == 0 {
+		t.Fatalf("an item that is itself a dependency folder must be scanned: %v %v", fs, err)
+	}
+}
