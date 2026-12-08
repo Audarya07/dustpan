@@ -555,3 +555,71 @@ func TestInspectShowUntrackedFilesNoConfig(t *testing.T) {
 		t.Fatalf("Untracked = %v", st.Untracked)
 	}
 }
+
+// An ignored folder holding nothing (or only build output) is not unsaved
+// work, wherever it sits and whatever created it. One real file inside, at
+// any depth, keeps it.
+func TestInspectIgnoredFolderWithNothingInIt(t *testing.T) {
+	repo := newRepo(t)
+	write(t, filepath.Join(repo, ".gitignore"), ".claude/\nscratch/\nkeepme/\nlinked/\n")
+	run(t, repo, "add", "-A")
+	run(t, repo, "commit", "-m", "ignore")
+	run(t, repo, "push", "origin", "main")
+	wt := addWT(t, repo, "feat")
+	for _, d := range []string{".claude/.cc-writes", "scratch/a/b"} {
+		if err := os.MkdirAll(filepath.Join(wt.Path, d), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(t, filepath.Join(wt.Path, "scratch", "a", "cache.tsbuildinfo"), "{}")
+	write(t, filepath.Join(wt.Path, "scratch", "node_modules", "p", "i.js"), "x")
+	write(t, filepath.Join(wt.Path, "keepme", "deep", "er", "notes.md"), "mine")
+	if err := os.MkdirAll(filepath.Join(wt.Path, "linked"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/etc", filepath.Join(wt.Path, "linked", "l")); err != nil {
+		t.Fatal(err)
+	}
+	st, err := Inspect(bg, wt, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"keepme/", "linked/"}
+	if !reflect.DeepEqual(st.IgnoredKept, want) {
+		t.Fatalf("IgnoredKept = %v, want %v", st.IgnoredKept, want)
+	}
+}
+
+func TestIsRegenerable(t *testing.T) {
+	for path, want := range map[string]bool{
+		"node_modules/x/y.js":               true,
+		"packages/cli/tsconfig.tsbuildinfo": true,
+		".eslintcache":                      true,
+		"src/__pycache__/a.pyc":             true,
+		"src/a.pyc":                         true,
+		"pkg.egg-info/PKG-INFO":             true,
+		".mypy_cache/3.12/x.json":           true,
+		".DS_Store":                         true,
+		"web/.svelte-kit/output/x.js":       true,
+		".env":                              false,
+		".claude/settings.local.json":       false,
+		"notes/todo.md":                     false,
+		".foo.swp":                          false, // an editor may hold unsaved changes
+		"tsbuildinfo":                       false,
+		"config/local.json":                 false,
+		".terraform/terraform.tfstate":      false, // may hold state
+	} {
+		if got := isRegenerable(path); got != want {
+			t.Errorf("isRegenerable(%q) = %v, want %v", path, got, want)
+		}
+	}
+}
+
+func TestUnsavedListsAFewIgnoredFiles(t *testing.T) {
+	s := State{IgnoredKept: []string{"a", "b", "c", "d", "e"}}
+	got := s.Unsaved()
+	want := "ignored files that aren't build output: a, b, c and 2 more"
+	if len(got) != 1 || got[0] != want {
+		t.Fatalf("Unsaved() = %q, want %q", got, want)
+	}
+}

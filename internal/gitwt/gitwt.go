@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,8 +24,22 @@ type Worktree struct {
 	Main, Detached, Locked, Prunable bool
 }
 
-// Regenerable lists directory names whose ignored contents can be rebuilt.
-var Regenerable = []string{"node_modules", "dist", "build", "target", ".venv", "venv", "__pycache__", ".next", ".turbo", "coverage", ".pytest_cache", ".gradle", ".cache", ".parcel-cache", "out"}
+// Regenerable lists names (filepath.Match patterns) of ignored folders and
+// files that a build, an install or the OS recreates, so losing them loses
+// no work. An ignored path is regenerable when any of its components
+// matches. Anything that can hold state a person wrote stays out: editor
+// swap files, .terraform (it can hold state), IDE settings, logs.
+var Regenerable = []string{
+	// dependencies and virtualenvs
+	"node_modules", "bower_components", ".pnpm-store", ".venv", "venv", ".tox", ".nox", ".eggs", "*.egg-info", ".dart_tool",
+	// build output
+	"dist", "build", "target", "out", ".next", ".nuxt", ".svelte-kit", ".angular", ".docusaurus", ".turbo", ".vite", ".parcel-cache", ".gradle",
+	// caches
+	".cache", "__pycache__", "*.pyc", "*.pyo", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".hypothesis", "coverage", ".nyc_output",
+	"*.tsbuildinfo", ".eslintcache", ".stylelintcache",
+	// OS clutter
+	".DS_Store", "Thumbs.db",
+}
 
 // State is what Inspect found in a worktree.
 type State struct {
@@ -188,12 +203,61 @@ func BaseRef(ctx context.Context, repo string) string {
 func isRegenerable(path string) bool {
 	for _, comp := range strings.Split(strings.Trim(path, "/"), "/") {
 		for _, r := range Regenerable {
-			if comp == r {
+			if ok, _ := filepath.Match(r, comp); ok {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// maxEmptyWalk bounds holdsNothing; a folder with more entries than this
+// is assumed to hold something.
+const maxEmptyWalk = 10000
+
+// holdsNothing reports whether the ignored folder rel (relative to the
+// worktree root) contains nothing but folders and regenerable files. Every
+// error, symlink or special file counts as something, so the folder is kept.
+func holdsNothing(root, rel string) bool {
+	seen := 0
+	nothing := true
+	err := filepath.WalkDir(filepath.Join(root, rel), func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if seen++; seen > maxEmptyWalk {
+			nothing = false
+			return fs.SkipAll
+		}
+		r, err := filepath.Rel(root, p)
+		if err != nil {
+			return err
+		}
+		if isRegenerable(filepath.ToSlash(r)) {
+			if d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if !d.IsDir() {
+			nothing = false
+			return fs.SkipAll
+		}
+		return nil
+	})
+	return err == nil && nothing
+}
+
+// dropEmptyIgnored removes ignored folders that hold nothing from st.IgnoredKept.
+func dropEmptyIgnored(root string, st *State) {
+	kept := st.IgnoredKept[:0]
+	for _, p := range st.IgnoredKept {
+		if strings.HasSuffix(p, "/") && holdsNothing(root, p) {
+			continue
+		}
+		kept = append(kept, p)
+	}
+	st.IgnoredKept = kept
 }
 
 // parseStatus splits `status --porcelain=v1 -z --ignored=matching` output.
@@ -255,6 +319,7 @@ func Inspect(ctx context.Context, wt Worktree, base string) (State, error) {
 	if err := parseStatus(out, &st); err != nil {
 		return State{}, err
 	}
+	dropEmptyIgnored(dir, &st)
 	sort.Strings(st.Uncommitted)
 	sort.Strings(st.Untracked)
 	sort.Strings(st.IgnoredKept)
@@ -400,6 +465,14 @@ func plural(n int, one, many string) string {
 	return fmt.Sprintf("%d %s", n, many)
 }
 
+// fewNames joins the first n names and says how many more there are.
+func fewNames(names []string, n int) string {
+	if len(names) <= n {
+		return strings.Join(names, ", ")
+	}
+	return fmt.Sprintf("%s and %d more", strings.Join(names[:n], ", "), len(names)-n)
+}
+
 // Unsaved returns human-readable reasons the worktree holds unsaved work;
 // empty means nothing is unsaved.
 func (s State) Unsaved() []string {
@@ -411,10 +484,10 @@ func (s State) Unsaved() []string {
 		r = append(r, plural(n, "untracked file", "untracked files"))
 	}
 	if len(s.IgnoredKept) > 0 {
-		r = append(r, "ignored files that aren't build output: "+strings.Join(s.IgnoredKept, ", "))
+		r = append(r, "ignored files that aren't build output: "+fewNames(s.IgnoredKept, 3))
 	}
 	if len(s.HiddenFromStatus) > 0 {
-		r = append(r, "files hidden from git status (assume-unchanged/skip-worktree): "+strings.Join(s.HiddenFromStatus, ", "))
+		r = append(r, "files hidden from git status (assume-unchanged/skip-worktree): "+fewNames(s.HiddenFromStatus, 3))
 	}
 	if s.UnsavedCommits > 0 {
 		r = append(r, plural(s.UnsavedCommits, "commit", "commits")+" not pushed or merged")
