@@ -324,7 +324,7 @@ func TestScratchWeakReceiptIsDetailsOnly(t *testing.T) {
 	}
 	buf.Reset()
 	report.RenderDetails(&buf, res, false)
-	if !strings.Contains(buf.String(), "maybe.json") || !strings.Contains(buf.String(), "(details only)") {
+	if !strings.Contains(buf.String(), "maybe.json") || !strings.Contains(buf.String(), "only weak evidence an agent made this") {
 		t.Fatalf("weak item missing from details:\n%s", buf.String())
 	}
 }

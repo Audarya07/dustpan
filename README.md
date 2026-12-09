@@ -16,21 +16,31 @@ It also keeps receipts: a small record of which agent session created which file
 Here's what a report looks like:
 
 ```
-Your agents left 3.1 GB behind in 14 places.  2 contain secrets.
+Your agents left 3.1 GB behind in 15 places.  2 contain secrets.
 
 ■ Secrets in leftovers (rotate these first)
-  AKIA…7Q2X  AWS key   ~/.claude/jobs/7f3a91c2/tmp/acct_prod.json
   .env ×3    API keys  ~/repo/.claude/worktrees/x/.env
+  AKIA…7Q2X  AWS key   ~/.claude/jobs/7f3a91c2/tmp/acct_prod.json
   Deleting the file doesn't undo a leak. Rotate the key.
 
-■ Dead agent data                      3.1 GB
-  Abandoned worktrees           1.6 GB   2, no unsaved work
-  Old transcripts & logs        1.0 GB   older than 30d
-  Finished / stale agent jobs   318 MB   4 folders
-  Scratch files in /tmp         180 MB   8 files
+■ Ready to clean                    3.1 GB
+  Abandoned worktrees (2)           1.6 GB
+    900 MB  merged             ~/repo/.claude/worktrees/x
+    700 MB  no new commits     ~/repo/.claude/worktrees/y
+  Old transcripts & logs (1)        1.0 GB
+    1.0 GB  older than 40d     ~/.claude/projects/p/a.jsonl
+  Finished / stale agent jobs (4)   318 MB
+     80 MB  done               ~/.claude/jobs/2
+     80 MB  done               ~/.claude/jobs/3
+     80 MB  done               ~/.claude/jobs/4
+    … and 1 more
+  Scratch files in /tmp (8)         180 MB
+     22 MB  its session ended  /tmp/a
+     22 MB  its session ended  /tmp/b
+     22 MB  its session ended  /tmp/c
+    … and 5 more
 
-■ Still in use, left alone
-  2 worktrees on feature-1234   session active 4 min ago
+■ Left alone: 2 items that may still be in use or hold unsaved work (report --details says why)
 
 → clean   → report --details
 ```
@@ -59,7 +69,7 @@ Run a report. It only reads, and usually takes a few seconds. The very first run
 dustpan report
 ```
 
-Add `--details` to see every item, why it's listed and which session created it.
+Add `--details` to see every item on its own line, in three groups: secrets you need to rotate, what's ready to clean and what's left alone, each with the reason. `dustpan clean` also shows which session created an item before it asks.
 
 When you want to clean up, run this in your own terminal window:
 
@@ -105,7 +115,7 @@ The rule throughout is simple: if dustpan isn't sure, it leaves the item alone a
 
 - Nothing is deleted on its own. `report`, the hooks and `/dustpan:leftovers` only read. The one command that deletes is `dustpan clean`, and it needs a real terminal and your answer for each item.
 - Anything still in use is skipped. That covers files a running process has open, sessions that are still going, anything changed in the last 24 hours, and repos in the middle of a rebase or merge. Each item is checked again right before anything happens to it.
-- Unsaved work is never offered. Worktrees with uncommitted changes, ignored files you can't regenerate (like `.env`), or commits that don't exist anywhere else are kept. So is anything that contains a git checkout or sits inside one.
+- Unsaved work is never offered. Worktrees with uncommitted changes, ignored files you can't regenerate (like `.env`), or commits that don't exist anywhere else are kept. Ignored build output and caches (`node_modules`, `dist`, `__pycache__`, `*.tsbuildinfo` and the like) and ignored folders with nothing in them don't count, since nothing is lost without them. So is anything that contains a git checkout or sits inside one.
 - Only things an agent made are offered. If there's no evidence an agent created something, it isn't touched. Your own checkouts, agent settings and memory, and shell dotfiles are always off limits.
 - You can undo a cleanup. Items go to the Trash, and dustpan never empties it for you. One catch: a worktree you restore from the Trash is no longer registered with git. Its branch is still there, so you can check it out into a new worktree.
 - Secrets get extra handling. A secret in the Trash is still readable, so for those items dustpan also offers permanent deletion, which you confirm by typing `delete`. Keep in mind that deleting a leaked key doesn't make it safe again. Rotate it.

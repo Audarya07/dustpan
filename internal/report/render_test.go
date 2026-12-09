@@ -65,17 +65,24 @@ func specExample() scan.Result {
 		{Path: ".env", Line: 2, RuleID: "generic-api-key", Masked: "sk…bbbb"},
 		{Path: ".env", Line: 3, RuleID: "generic-api-key", Masked: "sk…cccc"},
 	}
+	wt1.DeadReason = "merged"
 	wt2 := offer(item.Worktree, "/home/u/repo/.claude/worktrees/y", 700_000_000)
-	items := []item.Item{wt1, wt2, offer(item.Transcript, "/home/u/.claude/projects/p/a.jsonl", 1_000_000_000)}
+	wt2.DeadReason = "no new commits"
+	tr := offer(item.Transcript, "/home/u/.claude/projects/p/a.jsonl", 1_000_000_000)
+	tr.DeadReason = "older than 40d"
+	items := []item.Item{wt1, wt2, tr}
 	for i, d := range []string{"7f3a91c2", "2", "3", "4"} {
 		j := offer(item.Job, "/home/u/.claude/jobs/"+d, 79_500_000)
+		j.DeadReason = "done"
 		if i == 0 {
 			j.Secrets = []secrets.Finding{{Path: "tmp/acct_prod.json", Line: 4, RuleID: "aws-access-token", Masked: "AKIA…7Q2X"}}
 		}
 		items = append(items, j)
 	}
 	for _, n := range []string{"a", "b", "c", "d", "e", "f", "g", "h"} {
-		items = append(items, offer(item.Scratch, "/tmp/"+n, 22_500_000))
+		sc := offer(item.Scratch, "/tmp/"+n, 22_500_000)
+		sc.DeadReason = "its session ended"
+		items = append(items, sc)
 	}
 	for _, n := range []string{"live1", "live2"} {
 		it := offer(item.Worktree, "/home/u/repo/.claude/worktrees/"+n, 50_000_000)
@@ -121,21 +128,36 @@ func TestCompactColorOnlyWhenAsked(t *testing.T) {
 
 func TestIncompleteLine(t *testing.T) {
 	for _, tc := range []struct {
-		name          string
-		reading, time bool
-		want          string
+		name    string
+		reading bool
+		stage   scan.Stage
+		want    []string
 	}{
-		{"still reading", true, false, "Still reading your past sessions (first run), so this report may be incomplete. Run it again in a minute."},
-		{"both", true, true, "Still reading your past sessions (first run), so this report may be incomplete. Run it again in a minute."},
-		{"timed out", false, true, "Ran out of time before checking everything, so this report may be incomplete. Run it again, or see report --details."},
+		{"still reading", true, "", []string{"Still reading your past sessions (first run), so this report may be incomplete. Run it again in a minute."}},
+		{"reading and out of time", true, scan.StageSecrets, []string{
+			"Still reading your past sessions (first run), so this report may be incomplete. Run it again in a minute.",
+			"Ran out of time scanning for secrets: 2 items were only partly scanned (marked * in report --details).",
+		}},
+		{"looking", false, scan.StageLooking, []string{"Ran out of time while looking for leftovers, so some may be missing from this report."}},
+		{"checking", false, scan.StageChecking, []string{"Ran out of time: 1 item was left alone without being checked (report --details lists them)."}},
+		{"secrets", false, scan.StageSecrets, []string{"Ran out of time scanning for secrets: 2 items were only partly scanned (marked * in report --details)."}},
+		{"old cache", false, "", []string{"Ran out of time before checking everything, so this report may be incomplete. Run it again, or see report --details."}},
 	} {
 		r := specExample()
-		r.Incomplete, r.StillReading, r.TimedOut = true, tc.reading, tc.time
-		var buf bytes.Buffer
-		report.RenderCompact(&buf, r, false)
-		lines := strings.Split(buf.String(), "\n")
-		if lines[1] != tc.want {
-			t.Errorf("%s: line 2: %q", tc.name, lines[1])
+		r.Incomplete, r.StillReading = true, tc.reading
+		r.TimedOut, r.TimedOutWhile = tc.stage != "" || !tc.reading, tc.stage
+		r.NotScanned = 2
+		r.Items[len(r.Items)-1].Unchecked = true
+		for _, render := range []func(io.Writer, scan.Result, bool){report.RenderCompact, report.RenderDetails} {
+			var buf bytes.Buffer
+			render(&buf, r, false)
+			lines := strings.Split(buf.String(), "\n")
+			if got := lines[1 : 1+len(tc.want)]; strings.Join(got, "\n") != strings.Join(tc.want, "\n") {
+				t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+			}
+			if l := lines[1+len(tc.want)]; l != "" {
+				t.Errorf("%s: extra headline %q", tc.name, l)
+			}
 		}
 	}
 }
@@ -158,22 +180,66 @@ func TestSecretLinesNameSeveralFindings(t *testing.T) {
 
 func TestDetails(t *testing.T) {
 	r := specExample()
-	r.Items[2].Evidence = item.Evidence{} // transcript, no receipt
 	r.Items[0].SecretsPartial = true
 	var buf bytes.Buffer
 	report.RenderDetails(&buf, r, false)
 	out := buf.String()
+	if first := strings.SplitN(out, "\n", 2)[0]; first != "18 items: 15 ready to clean (3.1 GB), 3 left alone, 2 with secrets" {
+		t.Errorf("headline %q", first)
+	}
+	// Sections in order: what needs the person, what clean removes, what it leaves.
+	needs := strings.Index(out, "Needs you: rotate these secrets")
+	readyAt := strings.Index(out, "Ready to clean (15, 3.1 GB)")
+	left := strings.Index(out, "Left alone (3)")
+	if needs < 0 || readyAt < needs || left < readyAt {
+		t.Fatalf("sections out of order or missing:\n%s", out)
+	}
 	for _, want := range []string{
-		`session "cleanup" (claude)`, "best guess (no receipt)", "only weak evidence an agent made this",
-		"(details only)", "partially scanned", "you can't resume this session after deleting it",
-		"sk…aaaa", "~/.claude/jobs/7f3a91c2", "40d old",
+		"sk…aaaa    API key  ~/repo/.claude/worktrees/x/.env:1",
+		"AKIA…7Q2X  AWS key  ~/.claude/jobs/7f3a91c2/tmp/acct_prod.json:4",
+		"merged*", "older than 40d", "only weak evidence an agent made this",
+		"session active 4 min ago", "Deleting a transcript means you can't resume that session.",
+		"* only partly scanned for secrets, more may exist",
 	} {
 		if !strings.Contains(out, want) {
-			t.Errorf("details missing %q", want)
+			t.Errorf("details missing %q:\n%s", want, out)
 		}
 	}
-	if strings.Count(out, "you can't resume") != 1 {
-		t.Error("resume note only for the transcript")
+	// One line per item: every item's path appears exactly once outside the secrets.
+	body := out[readyAt:]
+	for _, it := range r.Items {
+		if n := strings.Count(body, report.Tilde(it.Path)+"\n"); n != 1 {
+			t.Errorf("%s listed %d times", it.Path, n)
+		}
+	}
+	// Reasons an item counts as finished never show on items left alone.
+	r.Items[len(r.Items)-2].DeadReason = "no new commits"
+	buf.Reset()
+	report.RenderDetails(&buf, r, false)
+	if strings.Contains(buf.String()[strings.Index(buf.String(), "Left alone (3)"):], "no new commits") {
+		t.Error("left-alone item shows a reason it is finished")
+	}
+}
+
+// The compact view lists the largest few items per category, with size,
+// reason and path, and counts the rest.
+func TestCompactListsLargestFewPerCategory(t *testing.T) {
+	var items []item.Item
+	for i, n := range []string{"a", "b", "c", "d", "e"} {
+		it := offer(item.Scratch, "/tmp/"+n, int64(1000*(i+1)))
+		it.DeadReason = "its session ended"
+		items = append(items, it)
+	}
+	var buf bytes.Buffer
+	report.RenderCompact(&buf, scan.Result{GeneratedAt: fixedTime, Items: items}, false)
+	out := buf.String()
+	for _, want := range []string{"Scratch files in /tmp (5)", "5.0 KB  its session ended  /tmp/e\n", "4.0 KB  its session ended  /tmp/d\n", "3.0 KB  its session ended  /tmp/c\n", "… and 2 more"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "/tmp/a") || strings.Contains(out, "/tmp/b") {
+		t.Errorf("only the largest 3 should be listed:\n%s", out)
 	}
 }
 
@@ -221,13 +287,13 @@ func TestCompactNoOffers(t *testing.T) {
 	if !strings.HasPrefix(out, "Nothing to clean up right now.  1 contains secrets.\n") {
 		t.Errorf("headline: %q", out)
 	}
-	for _, want := range []string{"ghp…1234  GitHub token", "Still in use, left alone", "1 worktree   session active 4 min ago"} {
+	for _, want := range []string{"ghp…1234  GitHub token", "Left alone: 1 item that may still be in use or hold unsaved work (report --details says why)"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in\n%s", want, out)
 		}
 	}
-	if strings.Contains(out, "Dead agent data") {
-		t.Error("no dead section without offers")
+	if strings.Contains(out, "Ready to clean") || strings.Contains(out, "session active") {
+		t.Errorf("no ready section without offers, and no per-item left-alone lines:\n%s", out)
 	}
 }
 
