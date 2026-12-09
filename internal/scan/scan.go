@@ -55,6 +55,27 @@ type Result struct {
 	StillReading bool `json:",omitempty"`
 	// TimedOut: the scan ran out of time before checking everything.
 	TimedOut bool `json:",omitempty"`
+	// TimedOutWhile is the stage the scan was in when time ran out.
+	TimedOutWhile Stage `json:",omitempty"`
+	// NotScanned counts items whose secret scan was cut short by time.
+	NotScanned int `json:",omitempty"`
+}
+
+// Stage is a part of a scan that can run out of time.
+type Stage string
+
+const (
+	StageLooking  Stage = "looking"  // some leftovers may not have been found
+	StageChecking Stage = "checking" // some items were left alone unchecked
+	StageSecrets  Stage = "secrets"  // some items were only partly scanned
+)
+
+// timeUp records that the scan ran out of time in stage s; the first stage wins.
+func (r *Result) timeUp(s Stage) {
+	r.TimedOut = true
+	if r.TimedOutWhile == "" {
+		r.TimedOutWhile = s
+	}
 }
 
 // candidate is an item proposed by a collector, with the git state the safety
@@ -126,7 +147,7 @@ func Run(ctx context.Context, c Context) (Result, error) {
 	c.progress("Looking for leftovers", 0, 0)
 	for _, col := range collectors {
 		if ctx.Err() != nil {
-			res.TimedOut = true
+			res.timeUp(StageLooking)
 			break
 		}
 		cands = append(cands, col(ctx, c, st)...)
@@ -142,7 +163,7 @@ func Run(ctx context.Context, c Context) (Result, error) {
 		var it item.Item
 		if ctx.Err() != nil {
 			it = unchecked(c, st, cand)
-			res.TimedOut = true
+			res.timeUp(StageChecking)
 		} else {
 			it = evaluate(c, st, alive, cand)
 		}
@@ -176,11 +197,13 @@ func Run(ctx context.Context, c Context) (Result, error) {
 		c.progress("Checking for secrets", n+1, len(order))
 		if ctx.Err() != nil {
 			it.SecretsPartial = true
-			res.TimedOut = true
+			res.timeUp(StageSecrets)
+			res.NotScanned++
 			continue
 		}
 		if !scanSecrets(ctx, c, it) && ctx.Err() != nil {
-			res.TimedOut = true
+			res.timeUp(StageSecrets)
+			res.NotScanned++
 		}
 	}
 	for _, p := range ps {

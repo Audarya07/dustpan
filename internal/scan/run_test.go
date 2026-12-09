@@ -36,6 +36,9 @@ func TestRunOutOfTimeKeepsRemainingItems(t *testing.T) {
 	if !res.TimedOut || !res.Incomplete || res.StillReading {
 		t.Fatalf("TimedOut=%v Incomplete=%v StillReading=%v", res.TimedOut, res.Incomplete, res.StillReading)
 	}
+	if res.TimedOutWhile != scan.StageChecking {
+		t.Fatalf("TimedOutWhile = %q, want %q", res.TimedOutWhile, scan.StageChecking)
+	}
 	if len(res.Items) != 3 {
 		t.Fatalf("want all 3 items listed, got %d: %+v", len(res.Items), res.Items)
 	}
@@ -81,8 +84,8 @@ func TestRunOutOfTimeDuringSecretScan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !res.TimedOut {
-		t.Fatal("want TimedOut")
+	if !res.TimedOut || res.TimedOutWhile != scan.StageSecrets || res.NotScanned != 1 {
+		t.Fatalf("TimedOut=%v TimedOutWhile=%q NotScanned=%d, want true, %q, 1", res.TimedOut, res.TimedOutWhile, res.NotScanned, scan.StageSecrets)
 	}
 	partial := 0
 	for _, it := range res.Items {
