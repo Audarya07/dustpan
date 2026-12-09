@@ -165,7 +165,7 @@ func TestWorktreeCollector(t *testing.T) {
 	res := mustRun(t, h.context(ix))
 
 	a := wantItem(t, res, agentWT, item.Offer)
-	if a.Evidence.Source != "agent-folder" || a.DeadReason != "no commits" || a.ID == "" || a.Fingerprint == "" || a.Size == 0 {
+	if a.Evidence.Source != "agent-folder" || a.DeadReason != "no new commits" || a.ID == "" || a.Fingerprint == "" || a.Size == 0 {
 		t.Fatalf("agent item: %+v", a)
 	}
 	tw := wantItem(t, res, tmpWT, item.Offer)

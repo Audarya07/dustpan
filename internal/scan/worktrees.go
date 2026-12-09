@@ -264,7 +264,7 @@ func worktreeCandidate(ctx context.Context, c Context, folders []string, repo st
 	state.Locked = state.Locked || wt.Locked
 	switch {
 	case base != "" && state.CommitsBeyondBase == 0:
-		it.DeadReason = "no commits"
+		it.DeadReason = "no new commits"
 	case state.UnsavedCommits == 0 && base != "":
 		it.DeadReason = "merged"
 	case state.UnsavedCommits == 0:

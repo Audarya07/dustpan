@@ -86,7 +86,7 @@ func collectScratchCandidates(ctx context.Context, c Context, st *runState) []ca
 			}
 		}
 		out = append(out, candidate{it: item.Item{
-			Category: item.Scratch, Path: p, Evidence: ev,
+			Category: item.Scratch, Path: p, Evidence: ev, DeadReason: "its session ended",
 		}})
 	}
 	return append(out, weakScratchCandidates(c, latest, usable)...)
